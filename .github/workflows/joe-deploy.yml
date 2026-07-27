@@ -33,10 +33,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: TypeScript check (server)
-        run: pnpm --filter server run typecheck
+        run: pnpm --filter @paperclipai/server run typecheck
 
       - name: Run tests
-        run: pnpm vitest run --project server
+        run: pnpm --filter @paperclipai/server exec vitest run
 
   build-and-push:
     needs: test
