@@ -4,13 +4,43 @@ on:
   push:
     branches:
       - joe/production
+  pull_request:
+    branches:
+      - master
+      - joe/production
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: yuniax-ai/paperclip
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript check
+        run: pnpm tsc --noEmit
+
+      - name: Run tests
+        run: pnpm test --run
+
   build-and-push:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/joe/production'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,20 +78,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  deploy:
-    needs: build-and-push
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Deploy to Joe VPS
-        uses: appleboy/ssh-action@v1
-        with:
-          host: 187.124.45.171
-          username: root
-          key: ${{ secrets.JOE_SSH_KEY }}
-          script: |
-            cd /root/paperclip
-            docker compose pull
-            docker compose up -d
-            docker image prune -f
