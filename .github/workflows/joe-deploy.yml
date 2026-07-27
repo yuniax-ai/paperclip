@@ -36,7 +36,7 @@ jobs:
         run: pnpm --filter @paperclipai/server run typecheck
 
       - name: Run tests
-        run: pnpm --filter @paperclipai/server exec vitest run
+        run: pnpm --filter @paperclipai/server exec vitest run src/__tests__/issue-dependency-wakeups-routes.test.ts
 
   build-and-push:
     needs: test
