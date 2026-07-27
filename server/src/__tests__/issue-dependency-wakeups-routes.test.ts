@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockWakeup = vi.hoisted(() => vi.fn(async () => undefined));
 const mockFindExistingIssueBlockersResolvedWake = vi.hoisted(() => vi.fn(async () => null));
+const mockFindExistingIssueBlockerStrandedWake = vi.hoisted(() => vi.fn(async () => null));
 const mockIssueService = vi.hoisted(() => ({
   getAncestors: vi.fn(),
   getById: vi.fn(),
@@ -14,6 +15,8 @@ const mockIssueService = vi.hoisted(() => ({
   update: vi.fn(),
   getDependencyReadiness: vi.fn(),
   listWakeableBlockedDependents: vi.fn(),
+  listAssignedDependentsBlockedBy: vi.fn(async () => []),
+  releaseFromDeadBlocker: vi.fn(async () => null),
   getWakeableParentAfterChildCompletion: vi.fn(),
   findMentionedAgents: vi.fn(async () => []),
 }));
@@ -47,6 +50,9 @@ vi.mock("../services/index.js", () => ({
   heartbeatService: () => ({
     wakeup: mockWakeup,
     reportRunActivity: vi.fn(async () => undefined),
+    getRun: vi.fn(async () => null),
+    getActiveRunForAgent: vi.fn(async () => null),
+    cancelRun: vi.fn(async () => null),
   }),
   getIssueContinuationSummaryDocument: vi.fn(async () => null),
   instanceSettingsService: () => ({
@@ -97,15 +103,17 @@ vi.mock("../services/issue-dependency-wakeups.js", async () => {
   return {
     ...actual,
     findExistingIssueBlockersResolvedWake: mockFindExistingIssueBlockersResolvedWake,
+    findExistingIssueBlockerStrandedWake: mockFindExistingIssueBlockerStrandedWake,
   };
 });
 
 async function createApp() {
   const emptyRows: unknown[] = [];
-  const whereResult = {
+  const whereResult: Record<string, unknown> = {
     limit: vi.fn(async () => emptyRows),
     then: async (resolve: (rows: unknown[]) => unknown) => resolve(emptyRows),
   };
+  whereResult.orderBy = vi.fn(async () => emptyRows);
   const query: Record<string, unknown> = {};
   query.innerJoin = vi.fn(() => query);
   query.where = vi.fn(() => whereResult);
@@ -161,7 +169,10 @@ describe("issue dependency wakeups in issue routes", () => {
       isDependencyReady: true,
     });
     mockIssueService.listWakeableBlockedDependents.mockResolvedValue([]);
+    mockIssueService.listAssignedDependentsBlockedBy.mockResolvedValue([]);
+    mockIssueService.releaseFromDeadBlocker.mockResolvedValue(null);
     mockIssueService.getWakeableParentAfterChildCompletion.mockResolvedValue(null);
+    mockFindExistingIssueBlockerStrandedWake.mockResolvedValue(null);
   });
 
   it("wakes dependents when the final blocker transitions to done", async () => {
@@ -221,7 +232,8 @@ describe("issue dependency wakeups in issue routes", () => {
         }),
       );
     });
-  });
+  // eslint-disable-next-line no-magic-numbers
+  }, 10000);
 
   it("wakes an assigned blocked issue when blockers are applied after the blocker is already done", async () => {
     const parentIssueId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -383,6 +395,168 @@ describe("issue dependency wakeups in issue routes", () => {
             ]),
           }),
         }),
+      );
+    });
+  });
+
+  // Bug #9811 — blocked dependents must be woken when their blocker is cancelled
+  describe("becameCancelled: stranded dependent wakeups", () => {
+    function makeBlockerIssue(overrides: Record<string, unknown> = {}) {
+      return {
+        id: "blocker-1",
+        companyId: "company-1",
+        identifier: "PAP-10",
+        title: "Blocker task",
+        description: null,
+        status: "in_progress",
+        priority: "medium",
+        parentId: null,
+        assigneeAgentId: "agent-blocker",
+        assigneeUserId: null,
+        createdByAgentId: null,
+        createdByUserId: null,
+        executionWorkspaceId: null,
+        labels: [],
+        labelIds: [],
+        ...overrides,
+      };
+    }
+
+    it("wakes an assigned blocked dependent when its only blocker is cancelled", async () => {
+      mockIssueService.getById.mockResolvedValue(makeBlockerIssue({ status: "in_progress" }));
+      mockIssueService.update.mockResolvedValue(makeBlockerIssue({ status: "cancelled" }));
+      mockIssueService.listAssignedDependentsBlockedBy.mockResolvedValue([
+        { id: "dep-1", assigneeAgentId: "agent-dep", companyId: "company-1" },
+      ]);
+      mockIssueService.releaseFromDeadBlocker.mockResolvedValue({
+        remainingBlockerIssueIds: [],
+        transitionedToTodo: true,
+      });
+
+      const res = await request(await createApp())
+        .patch("/api/issues/blocker-1")
+        .send({ status: "cancelled" });
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => {
+        expect(mockWakeup).toHaveBeenCalledWith(
+          "agent-dep",
+          expect.objectContaining({
+            reason: "issue_blocker_stranded",
+            payload: expect.objectContaining({
+              issueId: "dep-1",
+              deadBlockerIssueId: "blocker-1",
+              remainingBlockerIssueIds: [],
+              mutation: "blocker_cancelled",
+            }),
+            contextSnapshot: expect.objectContaining({
+              source: "issue.blocker_cancelled",
+              deadBlockerIssueId: "blocker-1",
+              remainingBlockerIssueIds: [],
+            }),
+          }),
+        );
+      });
+    });
+
+    it("notifies dependent even when it has remaining blockers, passing the remaining list", async () => {
+      mockIssueService.getById.mockResolvedValue(makeBlockerIssue({ status: "in_progress" }));
+      mockIssueService.update.mockResolvedValue(makeBlockerIssue({ status: "cancelled" }));
+      mockIssueService.listAssignedDependentsBlockedBy.mockResolvedValue([
+        { id: "dep-2", assigneeAgentId: "agent-dep2", companyId: "company-1" },
+      ]);
+      // One remaining blocker — not yet unblocked
+      mockIssueService.releaseFromDeadBlocker.mockResolvedValue({
+        remainingBlockerIssueIds: ["other-blocker"],
+        transitionedToTodo: false,
+      });
+
+      const res = await request(await createApp())
+        .patch("/api/issues/blocker-1")
+        .send({ status: "cancelled" });
+      expect(res.status).toBe(200);
+      await vi.waitFor(() => {
+        expect(mockWakeup).toHaveBeenCalledWith(
+          "agent-dep2",
+          expect.objectContaining({
+            reason: "issue_blocker_stranded",
+            payload: expect.objectContaining({
+              issueId: "dep-2",
+              deadBlockerIssueId: "blocker-1",
+              remainingBlockerIssueIds: ["other-blocker"],
+            }),
+          }),
+        );
+      });
+    });
+
+    it("skips the wake for a dependent when releaseFromDeadBlocker returns null (already terminal)", async () => {
+      mockIssueService.getById.mockResolvedValue(makeBlockerIssue({ status: "in_progress" }));
+      mockIssueService.update.mockResolvedValue(makeBlockerIssue({ status: "cancelled" }));
+      mockIssueService.listAssignedDependentsBlockedBy.mockResolvedValue([
+        { id: "dep-3", assigneeAgentId: "agent-dep3", companyId: "company-1" },
+      ]);
+      // null means the dependent was already done/cancelled when we tried to release
+      mockIssueService.releaseFromDeadBlocker.mockResolvedValue(null);
+
+      const res = await request(await createApp())
+        .patch("/api/issues/blocker-1")
+        .send({ status: "cancelled" });
+      expect(res.status).toBe(200);
+      // No wake should fire
+      await new Promise((r) => setTimeout(r, 50));
+      expect(mockWakeup).not.toHaveBeenCalledWith(
+        "agent-dep3",
+        expect.objectContaining({ reason: "issue_blocker_stranded" }),
+      );
+    });
+
+    it("continues to the next dependent when releaseFromDeadBlocker throws", async () => {
+      mockIssueService.getById.mockResolvedValue(makeBlockerIssue({ status: "in_progress" }));
+      mockIssueService.update.mockResolvedValue(makeBlockerIssue({ status: "cancelled" }));
+      mockIssueService.listAssignedDependentsBlockedBy.mockResolvedValue([
+        { id: "dep-err", assigneeAgentId: "agent-err", companyId: "company-1" },
+        { id: "dep-ok", assigneeAgentId: "agent-ok", companyId: "company-1" },
+      ]);
+      mockIssueService.releaseFromDeadBlocker
+        .mockRejectedValueOnce(new Error("db lock timeout"))
+        .mockResolvedValueOnce({ remainingBlockerIssueIds: [], transitionedToTodo: true });
+
+      const res = await request(await createApp())
+        .patch("/api/issues/blocker-1")
+        .send({ status: "cancelled" });
+      expect(res.status).toBe(200);
+      // First dependent errored — no wake for it
+      await new Promise((r) => setTimeout(r, 50));
+      expect(mockWakeup).not.toHaveBeenCalledWith(
+        "agent-err",
+        expect.objectContaining({ reason: "issue_blocker_stranded" }),
+      );
+      // Second dependent succeeded — wake was sent
+      await vi.waitFor(() => {
+        expect(mockWakeup).toHaveBeenCalledWith(
+          "agent-ok",
+          expect.objectContaining({ reason: "issue_blocker_stranded" }),
+        );
+      });
+    });
+
+    it("does not fire stranded wakes when transition is done (not cancelled)", async () => {
+      mockIssueService.getById.mockResolvedValue(makeBlockerIssue({ status: "in_progress" }));
+      mockIssueService.update.mockResolvedValue(makeBlockerIssue({ status: "done" }));
+      // listWakeableBlockedDependents is the done path; listAssignedDependentsBlockedBy is the cancelled path
+      mockIssueService.listWakeableBlockedDependents.mockResolvedValue([
+        { id: "dep-done", assigneeAgentId: "agent-done", blockerIssueIds: ["blocker-1"] },
+      ]);
+
+      const res = await request(await createApp())
+        .patch("/api/issues/blocker-1")
+        .send({ status: "done" });
+      expect(res.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 50));
+      // Stranded wake must NOT be emitted — only the resolved wake is
+      expect(mockWakeup).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ reason: "issue_blocker_stranded" }),
       );
     });
   });

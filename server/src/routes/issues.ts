@@ -151,8 +151,11 @@ import {
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+  ISSUE_BLOCKER_STRANDED_WAKE_REASON,
   buildIssueBlockersResolvedWakeIdempotencyKey,
+  buildIssueBlockerStrandedWakeIdempotencyKey,
   findExistingIssueBlockersResolvedWake,
+  findExistingIssueBlockerStrandedWake,
 } from "../services/issue-dependency-wakeups.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
 import { executionWorkspaceService as executionWorkspaceServiceDirect } from "../services/execution-workspaces.js";
@@ -8646,6 +8649,54 @@ export function issueRoutes(
             : issue.id;
         wakeups.set(`${agentId}:${wakeIssueId}`, { agentId, wakeup });
       };
+      const addDependencyStrandedWakeup = async (input: {
+        agentId: string;
+        dependentIssueId: string;
+        deadBlockerIssueId: string;
+        remainingBlockerIssueIds: string[];
+        source: string;
+        mutation: string;
+      }) => {
+        const idempotencyKey = buildIssueBlockerStrandedWakeIdempotencyKey({
+          dependentIssueId: input.dependentIssueId,
+          deadBlockerIssueId: input.deadBlockerIssueId,
+        });
+        try {
+          const existingWake = await findExistingIssueBlockerStrandedWake(db, {
+            companyId: issue.companyId,
+            idempotencyKey,
+          });
+          if (existingWake) return;
+        } catch (err) {
+          logger.warn(
+            { err, issueId: input.dependentIssueId, idempotencyKey },
+            "failed to check existing stranded wake before issue update wake",
+          );
+        }
+        addWakeup(input.agentId, {
+          source: "automation",
+          triggerDetail: "system",
+          reason: ISSUE_BLOCKER_STRANDED_WAKE_REASON,
+          payload: {
+            issueId: input.dependentIssueId,
+            deadBlockerIssueId: input.deadBlockerIssueId,
+            remainingBlockerIssueIds: input.remainingBlockerIssueIds,
+            mutation: input.mutation,
+          },
+          idempotencyKey,
+          requestedByActorType: actor.actorType,
+          requestedByActorId: actor.actorId,
+          contextSnapshot: {
+            issueId: input.dependentIssueId,
+            taskId: input.dependentIssueId,
+            wakeReason: ISSUE_BLOCKER_STRANDED_WAKE_REASON,
+            source: input.source,
+            deadBlockerIssueId: input.deadBlockerIssueId,
+            remainingBlockerIssueIds: input.remainingBlockerIssueIds,
+          },
+        });
+      };
+
       const addDependencyResolvedWakeup = async (input: {
         agentId: string;
         dependentIssueId: string;
@@ -8826,6 +8877,32 @@ export function issueRoutes(
             blockerIssueIds: dependent.blockerIssueIds,
             source: "issue.blockers_resolved",
             mutation: "blocker_done",
+          });
+        }
+      }
+
+      const becameCancelled = existing.status !== "cancelled" && issue.status === "cancelled";
+      if (becameCancelled) {
+        const dependents = await svc.listAssignedDependentsBlockedBy(issue.id);
+        for (const dependent of dependents) {
+          let released: Awaited<ReturnType<typeof svc.releaseFromDeadBlocker>>;
+          try {
+            released = await svc.releaseFromDeadBlocker(dependent.id, issue.id);
+          } catch (err) {
+            logger.warn(
+              { err, dependentIssueId: dependent.id, deadBlockerIssueId: issue.id },
+              "failed to release dependent from cancelled blocker; skipping wake",
+            );
+            continue;
+          }
+          if (!released) continue;
+          await addDependencyStrandedWakeup({
+            agentId: dependent.assigneeAgentId,
+            dependentIssueId: dependent.id,
+            deadBlockerIssueId: issue.id,
+            remainingBlockerIssueIds: released.remainingBlockerIssueIds,
+            source: "issue.blocker_cancelled",
+            mutation: "blocker_cancelled",
           });
         }
       }

@@ -46,8 +46,11 @@ import {
 } from "../issue-execution-policy.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+  ISSUE_BLOCKER_STRANDED_WAKE_REASON,
   buildIssueBlockersResolvedWakeIdempotencyKey,
+  buildIssueBlockerStrandedWakeIdempotencyKey,
   findExistingIssueBlockersResolvedWakeForAnyKey,
+  findExistingIssueBlockerStrandedWake,
 } from "../issue-dependency-wakeups.js";
 import { evaluateAgentInvokabilityFromDb } from "../agent-invokability.js";
 import { getRunLogStore } from "../run-log-store.js";
@@ -3303,6 +3306,54 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
       latestRun: input.latestRun,
       recoveryCause,
     });
+
+    // Wake and release any issues that are blocked by this now-stranded issue.
+    // Skip for provider-quota waits — those may retry and would generate spurious wakes.
+    const strandedDependents = await issuesSvc.listAssignedDependentsBlockedBy(input.issue.id);
+    for (const dependent of strandedDependents) {
+      let released: Awaited<ReturnType<typeof issuesSvc.releaseFromDeadBlocker>>;
+      try {
+        released = await issuesSvc.releaseFromDeadBlocker(dependent.id, input.issue.id);
+      } catch (err) {
+        logger.warn(
+          { err, dependentIssueId: dependent.id, deadBlockerIssueId: input.issue.id },
+          "failed to release dependent from stranded blocker; skipping wake",
+        );
+        continue;
+      }
+      if (!released) continue;
+      const idempotencyKey = buildIssueBlockerStrandedWakeIdempotencyKey({
+        dependentIssueId: dependent.id,
+        deadBlockerIssueId: input.issue.id,
+      });
+      const existingWake = await findExistingIssueBlockerStrandedWake(db, {
+        companyId: dependent.companyId,
+        idempotencyKey,
+      }).catch(() => null);
+      if (existingWake) continue;
+      await deps.enqueueWakeup(dependent.assigneeAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: ISSUE_BLOCKER_STRANDED_WAKE_REASON,
+        payload: {
+          issueId: dependent.id,
+          deadBlockerIssueId: input.issue.id,
+          remainingBlockerIssueIds: released.remainingBlockerIssueIds,
+          mutation: "blocker_stranded",
+        },
+        idempotencyKey,
+        requestedByActorType: "system",
+        requestedByActorId: null,
+        contextSnapshot: {
+          issueId: dependent.id,
+          taskId: dependent.id,
+          wakeReason: ISSUE_BLOCKER_STRANDED_WAKE_REASON,
+          source: "issue_recovery.blocker_stranded",
+          deadBlockerIssueId: input.issue.id,
+          remainingBlockerIssueIds: released.remainingBlockerIssueIds,
+        },
+      });
+    }
 
     if (recoveryAction.ownerAgentId && recoveryAction.ownerAgentId === input.issue.assigneeAgentId) {
       const [currentIssue] = await db

@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests } from "@paperclipai/db";
 
 export const ISSUE_BLOCKERS_RESOLVED_WAKE_REASON = "issue_blockers_resolved";
+export const ISSUE_BLOCKER_STRANDED_WAKE_REASON = "issue_blocker_stranded";
 
 const IDEMPOTENT_DEPENDENCY_WAKE_STATUSES = [
   "queued",
@@ -23,6 +24,38 @@ export function buildIssueBlockersResolvedWakeIdempotencyKey(input: {
 }
 
 export async function findExistingIssueBlockersResolvedWake(
+  db: Db,
+  input: {
+    companyId: string;
+    idempotencyKey: string;
+  },
+) {
+  return db
+    .select({ id: agentWakeupRequests.id, status: agentWakeupRequests.status })
+    .from(agentWakeupRequests)
+    .where(
+      and(
+        eq(agentWakeupRequests.companyId, input.companyId),
+        eq(agentWakeupRequests.idempotencyKey, input.idempotencyKey),
+        inArray(agentWakeupRequests.status, [...IDEMPOTENT_DEPENDENCY_WAKE_STATUSES]),
+      ),
+    )
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+}
+
+export function buildIssueBlockerStrandedWakeIdempotencyKey(input: {
+  dependentIssueId: string;
+  deadBlockerIssueId: string;
+}) {
+  return [
+    ISSUE_BLOCKER_STRANDED_WAKE_REASON,
+    input.dependentIssueId,
+    input.deadBlockerIssueId,
+  ].join(":");
+}
+
+export async function findExistingIssueBlockerStrandedWake(
   db: Db,
   input: {
     companyId: string;
