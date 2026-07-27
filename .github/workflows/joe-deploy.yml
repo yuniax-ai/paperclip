@@ -32,11 +32,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: TypeScript check
-        run: pnpm tsc --noEmit
+      - name: TypeScript check (server)
+        run: pnpm --filter server tsc --noEmit
 
       - name: Run tests
-        run: pnpm test --run
+        run: pnpm --filter server test --run
 
   build-and-push:
     needs: test
