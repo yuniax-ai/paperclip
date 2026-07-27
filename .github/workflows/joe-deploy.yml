@@ -33,10 +33,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: TypeScript check (server)
-        run: pnpm --filter server tsc --noEmit
+        run: pnpm --filter server run typecheck
 
       - name: Run tests
-        run: pnpm --filter server test --run
+        run: pnpm vitest run --project server
 
   build-and-push:
     needs: test
