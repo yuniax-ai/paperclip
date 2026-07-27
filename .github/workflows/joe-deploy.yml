@@ -1,4 +1,4 @@
-name: Deploy to Joe VPS
+name: CI / CD
 
 on:
   push:
