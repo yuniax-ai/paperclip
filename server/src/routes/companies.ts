@@ -28,6 +28,7 @@ import {
   companyService,
   feedbackService,
   logActivity,
+  unblockPathService,
   workTimelineService,
 } from "../services/index.js";
 import type { StorageService } from "../storage/types.js";
@@ -43,6 +44,7 @@ export function companyRoutes(db: Db, storage?: StorageService) {
   const budgets = budgetService(db);
   const artifacts = companyArtifactsService(db, storage);
   const feedback = feedbackService(db);
+  const unblockPath = unblockPathService(db);
   const importJobs = new Map<string, ImportJobRecord>();
   const importJobTerminalRetentionMs = 5 * 60 * 1000;
 
@@ -536,6 +538,13 @@ export function companyRoutes(db: Db, storage?: StorageService) {
       return;
     }
     res.json({ ok: true });
+  });
+
+  router.get("/:companyId/unblock-path", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const items = await unblockPath.getTopUnblockers(companyId, 15);
+    res.json({ items });
   });
 
   return router;
