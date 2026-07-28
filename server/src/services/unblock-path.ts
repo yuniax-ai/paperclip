@@ -3,7 +3,8 @@ import type { Db } from "@paperclipai/db";
 
 export interface UnblockPathEntry {
   id: string;
-  issueNumber: number;
+  identifier: string | null;
+  issueNumber: number | null;
   title: string;
   status: string;
   tasksUnblocked: number;
@@ -14,7 +15,8 @@ export function unblockPathService(db: Db) {
     async getTopUnblockers(companyId: string, limit = 15): Promise<UnblockPathEntry[]> {
       const rows = await db.execute<{
         id: string;
-        issue_number: number;
+        identifier: string | null;
+        issue_number: number | null;
         title: string;
         status: string;
         tasks_unblocked: number;
@@ -43,6 +45,7 @@ export function unblockPathService(db: Db) {
           GROUP BY r.root_id
         )
         SELECT i.id,
+               i.identifier,
                i.issue_number,
                i.title,
                i.status,
@@ -57,7 +60,8 @@ export function unblockPathService(db: Db) {
 
       return rows.map((row) => ({
         id: row.id,
-        issueNumber: Number(row.issue_number),
+        identifier: row.identifier ?? null,
+        issueNumber: row.issue_number != null ? Number(row.issue_number) : null,
         title: row.title,
         status: row.status,
         tasksUnblocked: Number(row.tasks_unblocked),

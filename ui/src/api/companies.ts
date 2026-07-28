@@ -58,4 +58,15 @@ export const companiesApi = {
     api.post<CompanyPortabilityPreviewResult>("/companies/import/preview", data),
   importBundle: (data: CompanyPortabilityImportRequest) =>
     api.post<CompanyPortabilityImportResult>("/companies/import", data),
+  getUnblockPath: (companyId: string) =>
+    api.get<{ items: UnblockPathEntry[] }>(`/companies/${companyId}/unblock-path`),
 };
+
+export interface UnblockPathEntry {
+  id: string;
+  identifier: string | null;
+  issueNumber: number | null;
+  title: string;
+  status: string;
+  tasksUnblocked: number;
+}
