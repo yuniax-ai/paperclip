@@ -5810,6 +5810,89 @@ export function issueService(db: Db) {
         }));
     },
 
+    listAssignedDependentsBlockedBy: async (blockerIssueId: string) => {
+      const blockerIssue = await db
+        .select({ id: issues.id, companyId: issues.companyId })
+        .from(issues)
+        .where(eq(issues.id, blockerIssueId))
+        .then((rows) => rows[0] ?? null);
+      if (!blockerIssue) return [];
+
+      const candidates = await db
+        .select({
+          id: issues.id,
+          assigneeAgentId: issues.assigneeAgentId,
+          status: issues.status,
+        })
+        .from(issueRelations)
+        .innerJoin(issues, eq(issueRelations.relatedIssueId, issues.id))
+        .where(
+          and(
+            eq(issueRelations.companyId, blockerIssue.companyId),
+            eq(issueRelations.type, "blocks"),
+            eq(issueRelations.issueId, blockerIssueId),
+          ),
+        );
+
+      return candidates
+        .filter(
+          (c) => c.assigneeAgentId && !["backlog", "done", "cancelled"].includes(c.status),
+        )
+        .map((c) => ({
+          id: c.id,
+          assigneeAgentId: c.assigneeAgentId!,
+          companyId: blockerIssue.companyId,
+        }));
+    },
+
+    releaseFromDeadBlocker: async (
+      dependentIssueId: string,
+      deadBlockerIssueId: string,
+    ): Promise<{ remainingBlockerIssueIds: string[]; transitionedToTodo: boolean } | null> => {
+      return db.transaction(async (tx) => {
+        const dependent = await tx
+          .select({ id: issues.id, status: issues.status, companyId: issues.companyId })
+          .from(issues)
+          .where(eq(issues.id, dependentIssueId))
+          .then((rows) => rows[0] ?? null);
+        if (!dependent) return null;
+        if (["done", "cancelled"].includes(dependent.status)) return null;
+
+        const currentBlockerIds = await tx
+          .select({ blockerIssueId: issueRelations.issueId })
+          .from(issueRelations)
+          .where(
+            and(
+              eq(issueRelations.companyId, dependent.companyId),
+              eq(issueRelations.relatedIssueId, dependentIssueId),
+              eq(issueRelations.type, "blocks"),
+            ),
+          )
+          .then((rows: Array<{ blockerIssueId: string }>) => rows.map((r) => r.blockerIssueId));
+
+        const remainingBlockerIssueIds = currentBlockerIds.filter((id) => id !== deadBlockerIssueId);
+
+        // Atomically remove the dead blocker from the relation table
+        await syncBlockedByIssueIds(dependentIssueId, dependent.companyId, remainingBlockerIssueIds, {}, tx);
+
+        const transitionedToTodo = remainingBlockerIssueIds.length === 0 && dependent.status === "blocked";
+        if (transitionedToTodo) {
+          await tx
+            .update(issues)
+            .set({
+              status: "todo",
+              updatedAt: new Date(),
+              unblockDescriptor: null,
+              blockedTransitionAt: null,
+              blockedOwnerNotifiedAt: null,
+            })
+            .where(eq(issues.id, dependentIssueId));
+        }
+
+        return { remainingBlockerIssueIds, transitionedToTodo };
+      });
+    },
+
     getWakeableParentAfterChildCompletion: async (parentIssueId: string) => {
       const parent = await db
         .select({
