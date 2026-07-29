@@ -60,6 +60,8 @@ export const companiesApi = {
     api.post<CompanyPortabilityImportResult>("/companies/import", data),
   getUnblockPath: (companyId: string) =>
     api.get<{ items: UnblockPathEntry[] }>(`/companies/${companyId}/unblock-path`),
+  getPendingReplies: (companyId: string) =>
+    api.get<{ items: PendingReplyItem[] }>(`/companies/${companyId}/pending-replies`),
 };
 
 export interface UnblockPathEntry {
@@ -69,4 +71,19 @@ export interface UnblockPathEntry {
   title: string;
   status: string;
   tasksUnblocked: number;
+}
+
+export interface PendingReplyItem {
+  id: string;
+  identifier: string | null;
+  issueNumber: number | null;
+  title: string;
+  status: string;
+  tasksUnblocked: number;
+  questionComment: {
+    id: string;
+    body: string;
+    authorType: string;
+    createdAt: string;
+  };
 }

@@ -4,6 +4,7 @@ export const queryKeys = {
     detail: (id: string) => ["companies", id] as const,
     stats: ["companies", "stats"] as const,
     unblockPath: (companyId: string) => ["companies", companyId, "unblock-path"] as const,
+    pendingReplies: (companyId: string) => ["companies", companyId, "pending-replies"] as const,
   },
   apps: {
     gallery: (companyId: string) => ["apps", companyId, "gallery"] as const,

@@ -14,6 +14,7 @@ import { createIssueDetailLocationState } from "../lib/issueDetailBreadcrumb";
 import { EmptyState } from "../components/EmptyState";
 import { IssuesList } from "../components/IssuesList";
 import { UnblockPathPanel } from "../components/UnblockPathPanel";
+import { DecisionQueue } from "../components/DecisionQueue";
 import { CircleDot } from "lucide-react";
 import type { Issue } from "@paperclipai/shared";
 
@@ -194,7 +195,14 @@ export function Issues() {
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <UnblockPathPanel companyId={selectedCompanyId} />
+      <div className="flex items-start gap-2 flex-wrap">
+        <div className="flex-1 min-w-0">
+          <UnblockPathPanel companyId={selectedCompanyId} />
+        </div>
+        <div className="shrink-0 pt-0.5">
+          <DecisionQueue companyId={selectedCompanyId} />
+        </div>
+      </div>
       <IssuesList
         issues={issues ?? []}
         isLoading={isLoading}
